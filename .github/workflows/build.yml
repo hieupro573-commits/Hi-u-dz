@@ -1,0 +1,535 @@
+name: Build APK
+on: [push, workflow_dispatch]
+permissions:
+  contents: write
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Tao project Hieu dz
+        run: |
+          mkdir -p app app/src/main app/src/main/assets app/src/main/java/com/hieudz/app
+          cat > settings.gradle.kts <<'HZ_EOF'
+          pluginManagement { repositories { google(); mavenCentral(); gradlePluginPortal() } }
+          dependencyResolutionManagement { repositories { google(); mavenCentral() } }
+          rootProject.name = "HieuDz"
+          include(":app")
+          HZ_EOF
+          cat > build.gradle.kts <<'HZ_EOF'
+          plugins {
+              id("com.android.application") version "8.5.2" apply false
+              id("org.jetbrains.kotlin.android") version "1.9.24" apply false
+          }
+          HZ_EOF
+          cat > gradle.properties <<'HZ_EOF'
+          org.gradle.jvmargs=-Xmx2g
+          android.useAndroidX=false
+          HZ_EOF
+          cat > app/build.gradle.kts <<'HZ_EOF'
+          plugins {
+              id("com.android.application")
+              id("org.jetbrains.kotlin.android")
+          }
+          android {
+              namespace = "com.hieudz.app"
+              compileSdk = 34
+              defaultConfig {
+                  applicationId = "com.hieudz.app"
+                  minSdk = 24
+                  targetSdk = 34
+                  versionCode = 1
+                  versionName = "1.0"
+              }
+              compileOptions {
+                  sourceCompatibility = JavaVersion.VERSION_17
+                  targetCompatibility = JavaVersion.VERSION_17
+              }
+              kotlinOptions { jvmTarget = "17" }
+          }
+          HZ_EOF
+          cat > app/src/main/AndroidManifest.xml <<'HZ_EOF'
+          <?xml version="1.0" encoding="utf-8"?>
+          <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+              <application
+                  android:label="Hiếu đz"
+                  android:allowBackup="false"
+                  android:theme="@android:style/Theme.Material.NoActionBar">
+                  <activity android:name=".MainActivity" android:exported="true">
+                      <intent-filter>
+                          <action android:name="android.intent.action.MAIN" />
+                          <category android:name="android.intent.category.LAUNCHER" />
+                      </intent-filter>
+                  </activity>
+              </application>
+          </manifest>
+          HZ_EOF
+          cat > app/src/main/java/com/hieudz/app/MainActivity.kt <<'HZ_EOF'
+          package com.hieudz.app
+
+          import android.app.Activity
+          import android.app.AlertDialog
+          import android.content.Context
+          import android.content.Intent
+          import android.content.IntentFilter
+          import android.graphics.Canvas
+          import android.graphics.Color
+          import android.graphics.Paint
+          import android.graphics.Path
+          import android.graphics.Typeface
+          import android.graphics.drawable.GradientDrawable
+          import android.os.BatteryManager
+          import android.os.Bundle
+          import android.os.Handler
+          import android.os.Looper
+          import android.view.Gravity
+          import android.view.View
+          import android.widget.LinearLayout
+          import android.widget.ScrollView
+          import android.widget.TextView
+          import android.widget.Toast
+          import java.util.concurrent.Executors
+          import kotlin.math.abs
+
+          private val BG = Color.parseColor("#0D0E12")
+          private val CARD = Color.parseColor("#171921")
+          private val GRAY = Color.parseColor("#9AA0AE")
+          private val GREEN = Color.parseColor("#2EAD6B")
+          private val BLUE = Color.parseColor("#3D7BFF")
+          private val ORANGE = Color.parseColor("#F08A1C")
+          private val RED = Color.parseColor("#E5322D")
+          private val YELLOW = Color.parseColor("#D9A800")
+
+          /** Một shell root dùng chung, chạy lệnh tuần tự. */
+          object Root {
+              private var p: Process? = null
+              private var w: java.io.BufferedWriter? = null
+              private var r: java.io.BufferedReader? = null
+
+              @Synchronized
+              fun sh(cmd: String): String = try {
+                  if (p == null) {
+                      p = Runtime.getRuntime().exec("su")
+                      w = p!!.outputStream.bufferedWriter()
+                      r = p!!.inputStream.bufferedReader()
+                  }
+                  w!!.write("( $cmd\n) 2>&1\necho __END__\n"); w!!.flush()
+                  val sb = StringBuilder()
+                  while (true) {
+                      val l = r!!.readLine() ?: throw java.io.IOException("closed")
+                      if (l == "__END__") break
+                      sb.append(l).append('\n')
+                  }
+                  sb.toString().trim()
+              } catch (e: Exception) {
+                  p?.destroy(); p = null; ""
+              }
+          }
+
+          class ChartView(c: Context, private val col: Int, private val fixedMax: Float?) : View(c) {
+              private val d = FloatArray(60)
+              private val den = resources.displayMetrics.density
+              private val line = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                  style = Paint.Style.STROKE; strokeWidth = 2.5f * den; color = col; strokeJoin = Paint.Join.ROUND
+              }
+              private val fill = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL; color = col; alpha = 50 }
+              private val grid = Paint().apply { color = 0x22FFFFFF; strokeWidth = den }
+
+              fun add(v: Float) { System.arraycopy(d, 1, d, 0, 59); d[59] = v; invalidate() }
+
+              override fun onDraw(cv: Canvas) {
+                  val w = width.toFloat(); val h = height.toFloat()
+                  val mx = fixedMax ?: maxOf(60f, (d.maxOrNull() ?: 0f) * 1.15f)
+                  for (i in 1..3) cv.drawLine(0f, h * i / 4, w, h * i / 4, grid)
+                  val p = Path(); val f = Path()
+                  for (i in 0 until 60) {
+                      val x = w * i / 59; val y = h - h * (d[i] / mx).coerceIn(0f, 1f)
+                      if (i == 0) { p.moveTo(x, y); f.moveTo(x, h); f.lineTo(x, y) } else { p.lineTo(x, y); f.lineTo(x, y) }
+                  }
+                  f.lineTo(w, h); f.close()
+                  cv.drawPath(f, fill); cv.drawPath(p, line)
+              }
+          }
+
+          class MainActivity : Activity() {
+              private val D = "/data/local/tmp/hieudz"
+              private val io = Executors.newSingleThreadExecutor()
+              private val h = Handler(Looper.getMainLooper())
+              private var rooted = false
+              private var mode = 1      // 0 tiết kiệm, 1 cân bằng, 2 hiệu năng, 3 diablo
+              private var cmode = 0     // 0 mặc định, 1 chậm, 2 siêu nhanh
+              private var pending = false
+              private var tickN = 0
+              private var pIdle = 0L
+              private var pTot = 0L
+
+              private lateinit var rootTv: TextView
+              private lateinit var cpuTv: TextView
+              private lateinit var fpsTv: TextView
+              private lateinit var batTv: TextView
+              private lateinit var chgTv: TextView
+              private lateinit var logTv: TextView
+              private lateinit var cpuChart: ChartView
+              private lateinit var fpsChart: ChartView
+              private val pTiles = ArrayList<TextView>()
+              private val cTiles = ArrayList<TextView>()
+              private val pColors = intArrayOf(GREEN, BLUE, ORANGE, RED)
+              private val cColors = intArrayOf(BLUE, GREEN, YELLOW)
+              private val pNames = listOf("Tiết kiệm", "Cân bằng", "Hiệu năng", "Diablo")
+
+              private fun dp(v: Int) = (v * resources.displayMetrics.density).toInt()
+
+              override fun onCreate(b: Bundle?) {
+                  super.onCreate(b)
+                  window.statusBarColor = BG; window.navigationBarColor = BG
+                  val col = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(14), dp(28), dp(14), dp(40)) }
+                  setContentView(ScrollView(this).apply { setBackgroundColor(BG); addView(col) })
+
+                  col.addView(txt("Hiếu đz", 32f, Color.WHITE, true))
+                  rootTv = txt("Đang kiểm tra root…", 13f, GRAY); col.addView(rootTv)
+
+                  col.addView(sec("Chế độ hiệu năng"))
+                  listOf("🌱 Tiết kiệm pin", "⚖️ Cân bằng", "🚀 Hiệu năng", "🔥 Diablo mode\nÉp CPU, GPU, RAM tối đa và tắt thermal")
+                      .forEachIndexed { i, n -> pTiles.add(tile(n, i == 3) { setProfile(i) }) }
+                  col.addView(row(pTiles.take(3)))
+                  col.addView(row(listOf(pTiles[3])))
+
+                  col.addView(sec("Theo dõi"))
+                  cpuTv = txt("CPU", 15f, Color.WHITE, true); cpuChart = ChartView(this, BLUE, 100f)
+                  fpsTv = txt("FPS", 15f, Color.WHITE, true); fpsChart = ChartView(this, ORANGE, null)
+                  col.addView(card(cpuTv, cpuChart)); col.addView(card(fpsTv, fpsChart))
+                  batTv = txt("", 14f, GRAY); col.addView(card(batTv))
+
+                  col.addView(sec("Chế độ sạc"))
+                  listOf("🔌 Mặc định", "🐢 Sạc chậm\n1A", "⚡ Siêu nhanh\nmax đến 60%")
+                      .forEachIndexed { i, n -> cTiles.add(tile(n, false) { setCharge(i) }) }
+                  col.addView(row(cTiles))
+                  chgTv = txt("Siêu nhanh: ép dòng sạc tối đa của máy đến 60%, sau đó trả dòng về mặc định.", 12f, GRAY)
+                  chgTv.setPadding(dp(4), dp(6), dp(4), 0); col.addView(chgTv)
+
+                  logTv = txt("", 11f, GRAY).apply { typeface = Typeface.MONOSPACE; setPadding(dp(4), dp(22), dp(4), 0) }
+                  col.addView(logTv)
+                  refresh()
+
+                  io.execute {
+                      rooted = Root.sh("id").contains("uid=0")
+                      if (rooted) {
+                          Root.sh("mkdir -p $D")
+                          for (f in listOf("lib.sh", "charge.sh", "guard.sh", "poll.sh")) {
+                              val t = assets.open(f).bufferedReader().readText().trimEnd()
+                              Root.sh("cat > $D/$f << 'EOF'\n$t\nEOF")
+                          }
+                          val s = Root.sh(". $D/lib.sh; echo M=\$(cat $D/mode 2>/dev/null); echo C=\$(cat $D/cmode 2>/dev/null)")
+                          mode = s.lines().firstOrNull { it.startsWith("M=") }?.drop(2)?.toIntOrNull() ?: 1
+                          cmode = when (s.lines().firstOrNull { it.startsWith("C=") }?.drop(2)) { "slow" -> 1; "fast" -> 2; else -> 0 }
+                      }
+                      runOnUiThread {
+                          rootTv.text = if (rooted) "Đã có quyền root" else "Chưa có root. Hãy cấp quyền su cho app rồi mở lại."
+                          rootTv.setTextColor(if (rooted) GREEN else RED)
+                          refresh()
+                      }
+                  }
+              }
+
+              override fun onResume() { super.onResume(); h.post(tick) }
+              override fun onPause() { super.onPause(); h.removeCallbacks(tick) }
+
+              // ---------- UI helpers ----------
+              private fun txt(s: String, sp: Float, c: Int, bold: Boolean = false) = TextView(this).apply {
+                  text = s; textSize = sp; setTextColor(c); if (bold) typeface = Typeface.DEFAULT_BOLD
+              }
+
+              private fun sec(s: String) = txt(s, 13f, GRAY, true).apply { setPadding(dp(4), dp(24), 0, dp(6)) }
+
+              private fun tile(label: String, tall: Boolean, click: () -> Unit) = TextView(this).apply {
+                  text = label; gravity = Gravity.CENTER; textSize = 14f
+                  setPadding(dp(8), dp(if (tall) 22 else 16), dp(8), dp(if (tall) 22 else 16))
+                  setOnClickListener { click() }
+              }
+
+              private fun row(tiles: List<View>) = LinearLayout(this).apply {
+                  tiles.forEach {
+                      addView(it, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+                          .apply { setMargins(dp(4), dp(4), dp(4), dp(4)) })
+                  }
+              }
+
+              private fun card(vararg vs: View) = LinearLayout(this).apply {
+                  orientation = LinearLayout.VERTICAL; setPadding(dp(14), dp(12), dp(14), dp(12))
+                  background = GradientDrawable().apply { setColor(CARD); cornerRadius = dp(14).toFloat() }
+                  vs.forEach { addView(it, LinearLayout.LayoutParams(-1, if (it is ChartView) dp(100) else -2)) }
+                  layoutParams = LinearLayout.LayoutParams(-1, -2).apply { setMargins(dp(4), dp(4), dp(4), dp(4)) }
+              }
+
+              private fun paint(v: TextView, c: Int, on: Boolean) {
+                  v.background = GradientDrawable().apply { cornerRadius = dp(14).toFloat(); setColor(if (on) c else CARD); setStroke(dp(2), c) }
+                  v.setTextColor(if (on) Color.WHITE else Color.parseColor("#C9CEDA"))
+              }
+
+              private fun refresh() {
+                  pTiles.forEachIndexed { i, t -> paint(t, pColors[i], i == mode) }
+                  cTiles.forEachIndexed { i, t -> paint(t, cColors[i], i == cmode) }
+              }
+
+              private fun toast(s: String) = runOnUiThread { Toast.makeText(this, s, Toast.LENGTH_SHORT).show() }
+              private fun log(s: String) = runOnUiThread { logTv.text = (logTv.text.toString() + "\n" + s).trim().lines().takeLast(6).joinToString("\n") }
+
+              // ---------- Chế độ hiệu năng ----------
+              private fun setProfile(m: Int) {
+                  if (!rooted) { toast("Chưa có quyền root"); return }
+                  if (m == 3 && mode != 3) {
+                      AlertDialog.Builder(this).setTitle("Bật Diablo mode?")
+                          .setMessage("CPU, GPU, RAM chạy tối đa và tắt thermal. Máy sẽ rất nóng và hao pin. " +
+                                  "Tự thoát về Hiệu năng khi pin từ 46°C hoặc SoC từ 90°C.")
+                          .setPositiveButton("Bật") { _, _ -> runProfile(3) }
+                          .setNegativeButton("Huỷ", null).show()
+                  } else runProfile(m)
+              }
+
+              private fun runProfile(m: Int) {
+                  mode = m; refresh()
+                  val fn = listOf("p_saver", "p_balanced", "p_perf", "p_diablo")[m]
+                  io.execute {
+                      val n = Root.sh(". $D/lib.sh; $fn; echo N=\$N").substringAfterLast("N=").trim().toIntOrNull() ?: 0
+                      log(if (n == 0 && m != 1) "${pNames[m]}: không ghi được thông số nào (máy khoá hoặc sai đường dẫn)"
+                          else "${pNames[m]}: đã ghi $n thông số")
+                  }
+              }
+
+              // ---------- Chế độ sạc ----------
+              private fun setCharge(m: Int) {
+                  if (!rooted) { toast("Chưa có quyền root"); return }
+                  io.execute {
+                      if (m > 0 && Root.sh("ls /sys/class/power_supply/battery/constant_charge_current_max /sys/class/power_supply/main/constant_charge_current_max 2>/dev/null").isBlank()) {
+                          toast("Máy không có node chỉnh dòng sạc"); log("Sạc: không tìm thấy constant_charge_current_max"); return@execute
+                      }
+                      val arg = if (m == 1) "slow" else "fast"
+                      Root.sh(if (m == 0) "sh $D/charge.sh stop" else "nohup sh $D/charge.sh $arg >/dev/null 2>&1 </dev/null &")
+                      cmode = m
+                      runOnUiThread { refresh() }
+                      log(listOf("Sạc: về mặc định", "Sạc chậm 1A đang chạy ngầm", "Sạc siêu nhanh đang chạy ngầm")[m])
+                  }
+              }
+
+              // ---------- Theo dõi ----------
+              private fun battery() {
+                  val i = registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED)) ?: return
+                  val lv = i.getIntExtra("level", 0) * 100 / i.getIntExtra("scale", 100).coerceAtLeast(1)
+                  val t = i.getIntExtra("temperature", 0) / 10f
+                  val v = i.getIntExtra("voltage", 0)
+                  val plugged = i.getIntExtra("plugged", 0) != 0
+                  val raw = (getSystemService(BATTERY_SERVICE) as BatteryManager).getIntProperty(BatteryManager.BATTERY_PROPERTY_CURRENT_NOW)
+                  val ma = abs(if (abs(raw) > 20000) raw / 1000 else raw)
+                  batTv.text = "Pin $lv%, $t°C, ${if (plugged) "đang cắm sạc" else "không sạc"}\n" +
+                          "Dòng $ma mA, công suất ${"%.1f".format(v / 1000f * ma / 1000f)} W"
+                  if (mode == 3 && t >= 46f) { toast("Pin quá nóng, về chế độ Hiệu năng"); runProfile(2) }
+              }
+
+              private val tick = object : Runnable {
+                  override fun run() {
+                      battery()
+                      if (rooted && !pending) {
+                          pending = true
+                          val n = tickN++
+                          io.execute {
+                              val out = Root.sh("sh $D/poll.sh ${if (n % 5 == 0) 1 else 0}")
+                              val now = System.nanoTime()
+                              runOnUiThread { parse(out, now); pending = false }
+                          }
+                      }
+                      h.postDelayed(this, 1000)
+                  }
+              }
+
+              private fun parse(out: String, now: Long) {
+                  val ls = out.lines()
+                  var cpu = -1f
+                  ls.firstOrNull { it.startsWith("cpu ") }?.trim()?.split(Regex("\\s+"))?.drop(1)
+                      ?.mapNotNull { it.toLongOrNull() }?.take(8)?.let { s ->
+                          if (s.size >= 5) {
+                              val idle = s[3] + s[4]; val tot = s.sum()
+                              if (pTot > 0 && tot > pTot) cpu = (100f * (1f - (idle - pIdle).toFloat() / (tot - pTot))).coerceIn(0f, 100f)
+                              pIdle = idle; pTot = tot
+                          }
+                      }
+                  val f = ls.firstOrNull { it.startsWith("F ") }?.drop(2)?.trim()?.toLongOrNull()
+                  if (cpu >= 0) {
+                      cpuChart.add(cpu)
+                      cpuTv.text = "CPU ${cpu.toInt()}%" + (if (f != null) "   ${"%.2f".format(f / 1e6)} GHz" else "")
+                  }
+                  // frame present timestamps (cột 2) trong 1 giây gần nhất = FPS
+                  val ts = ls.mapNotNull { l -> l.trim().split(Regex("\\s+")).takeIf { it.size == 3 }?.get(1)?.toLongOrNull() }
+                      .filter { it > 0 && it < Long.MAX_VALUE / 2 }
+                  val fps = ts.count { it > now - 1_000_000_000L && it <= now + 200_000_000L }
+                  fpsChart.add(fps.toFloat())
+                  fpsTv.text = if (ts.isEmpty()) "FPS không đọc được" else "FPS $fps"
+              }
+          }
+          HZ_EOF
+          cat > app/src/main/assets/lib.sh <<'HZ_EOF'
+          # Hieu dz - thu vien root. Moi ham ghi sysfs deu luu gia tri goc de khoi phuc.
+          D=/data/local/tmp/hieudz
+          mkdir -p $D
+          BID=$(cat /proc/sys/kernel/random/boot_id 2>/dev/null)
+          [ "$(cat $D/boot 2>/dev/null)" = "$BID" ] || { rm -f $D/orig.txt $D/svc.txt $D/mode $D/cmode $D/*.pid $D/c_*; echo "$BID" > $D/boot; }
+          N=0
+
+          # sv <file> <value>: luu gia tri goc (1 lan) roi ghi gia tri moi
+          sv(){
+            [ -f "$1" ] || return 1
+            grep -q "^$1 " $D/orig.txt 2>/dev/null || echo "$1 $(cat "$1")" >> $D/orig.txt
+            echo "$2" 2>/dev/null > "$1" && N=$((N+1))
+          }
+
+          restore(){
+            [ -f $D/guard.pid ] && kill $(cat $D/guard.pid) 2>/dev/null
+            rm -f $D/guard.pid
+            if [ -f $D/orig.txt ]; then
+              for i in 1 2; do while read -r p v; do echo "$v" 2>/dev/null > "$p"; done < $D/orig.txt; done
+              rm -f $D/orig.txt
+            fi
+            if [ -f $D/svc.txt ]; then for s in $(cat $D/svc.txt); do start $s; done; rm -f $D/svc.txt; fi
+          }
+
+          # cpu <governor> <max%> <min%> [on]
+          cpu(){
+            [ "$4" = on ] && for c in /sys/devices/system/cpu/cpu[0-9]*; do [ -f $c/online ] && echo 1 > $c/online; done
+            for f in /sys/devices/system/cpu/cpu[0-9]*/cpufreq; do
+              [ -f $f/cpuinfo_max_freq ] || continue
+              mx=$(cat $f/cpuinfo_max_freq); mn=$(cat $f/cpuinfo_min_freq)
+              hi=$((mx*$2/100)); lo=$((mx*$3/100))
+              [ $lo -lt $mn ] && lo=$mn
+              [ $hi -lt $lo ] && hi=$lo
+              sv $f/scaling_min_freq $mn; sv $f/scaling_max_freq $hi; sv $f/scaling_min_freq $lo
+              grep -qw $1 $f/scaling_available_governors 2>/dev/null && sv $f/scaling_governor $1
+            done
+          }
+
+          # gpu <max%> <min%> [governor]
+          gpu(){
+            for d in /sys/class/kgsl/kgsl-3d0/devfreq /sys/class/devfreq/*gpu* /sys/class/devfreq/*mali* /sys/class/devfreq/*kgsl*; do
+              [ -f $d/available_frequencies ] || continue
+              mx=0; for x in $(cat $d/available_frequencies); do [ $x -gt $mx ] && mx=$x; done
+              sv $d/min_freq 0; sv $d/max_freq $((mx*$1/100)); sv $d/min_freq $((mx*$2/100))
+              [ -n "$3" ] && grep -qw $3 $d/available_governors 2>/dev/null && sv $d/governor $3
+            done
+          }
+
+          gpu_force(){
+            k=/sys/class/kgsl/kgsl-3d0
+            sv $k/force_clk_on 1; sv $k/force_bus_on 1; sv $k/force_rail_on 1
+            sv $k/idle_timer 10000; sv $k/max_pwrlevel 0; sv $k/min_pwrlevel 0
+          }
+
+          # Ep xung bus/RAM (DDR, cache, memlat) len toi da
+          ddr(){
+            for d in /sys/class/devfreq/*; do
+              case "${d##*/}" in *ddr*|*cpubw*|*llcc*|*l3*|*mif*|*dram*|*memlat*|*bwmon*) ;; *) continue;; esac
+              [ -f $d/available_frequencies ] || continue
+              mx=0; for x in $(cat $d/available_frequencies); do [ $x -gt $mx ] && mx=$x; done
+              sv $d/max_freq $mx; sv $d/min_freq $mx
+            done
+          }
+
+          thermal_off(){
+            for s in thermal-engine vendor.thermal-engine thermald mi_thermald thermal_manager; do
+              [ "$(getprop init.svc.$s)" = running ] && { stop $s; echo $s >> $D/svc.txt; }
+            done
+            sv /sys/module/msm_thermal/parameters/enabled N
+          }
+
+          p_saver(){ restore; cpu powersave 55 0; gpu 50 0; echo 0 > $D/mode; }
+          p_balanced(){ restore; echo 1 > $D/mode; }
+          p_perf(){ restore; cpu performance 100 60; gpu 100 60 performance; sv /proc/sys/vm/swappiness 40; echo 2 > $D/mode; }
+          p_diablo(){
+            restore
+            cpu performance 100 100 on
+            for c in /sys/devices/system/cpu/cpu[0-9]*/core_ctl/enable; do sv $c 0; done
+            gpu 100 100 performance; gpu_force; ddr
+            sv /proc/sys/vm/swappiness 10; sv /proc/sys/vm/vfs_cache_pressure 50
+            sync; echo 3 > /proc/sys/vm/drop_caches; am kill-all >/dev/null 2>&1
+            thermal_off
+            nohup sh $D/guard.sh >/dev/null 2>&1 </dev/null &
+            echo 3 > $D/mode
+          }
+          HZ_EOF
+          cat > app/src/main/assets/charge.sh <<'HZ_EOF'
+          #!/system/bin/sh
+          # charge.sh slow|fast|stop  - chay ngam bang root, khong phu thuoc app
+          D=/data/local/tmp/hieudz
+          . $D/lib.sh
+          M=$1
+          B=/sys/class/power_supply/battery
+          CC="$B/constant_charge_current_max /sys/class/power_supply/main/constant_charge_current_max"
+          IN="$B/input_current_limit"
+          [ -f $D/charge.pid ] && kill $(cat $D/charge.pid) 2>/dev/null
+
+          save(){ [ -f "$1" ] || return; f=$D/c$(echo "$1" | tr / _); [ -f "$f" ] || cat "$1" > "$f"; }
+          back(){ f=$D/c$(echo "$1" | tr / _); [ -f "$f" ] && echo "$(cat $f)" 2>/dev/null > "$1"; }
+          cc(){ for n in $CC; do [ -f $n ] && echo $1 2>/dev/null > $n; done; }
+          ccmax(){ for n in $CC $IN; do [ -f $n ] && for v in 10000000 6000000 4000000 3000000; do echo $v 2>/dev/null > $n && break; done; done; }
+          ccback(){ for n in $CC $IN; do back $n; done; }
+
+          for n in $CC $IN; do save $n; done
+          if [ "$M" = stop ]; then ccback; rm -f $D/c_* $D/charge.pid $D/cmode; exit 0; fi
+          echo $M > $D/cmode
+          echo $$ > $D/charge.pid
+
+          while :; do
+            S=$(cat $B/status 2>/dev/null); L=$(cat $B/capacity 2>/dev/null); T=$(cat $B/temp 2>/dev/null)
+            if [ "$S" = Charging ]; then
+              if [ "$M" = slow ]; then cc 1000000
+              elif [ "${T:-0}" -ge 430 ]; then cc 2000000
+              elif [ "${L:-100}" -lt 60 ]; then ccmax
+              else ccback; fi
+            fi
+            sleep 3
+          done
+          HZ_EOF
+          cat > app/src/main/assets/guard.sh <<'HZ_EOF'
+          #!/system/bin/sh
+          # Chay ngam khi Diablo bat: qua nong thi tu ve che do Hieu nang va bat lai thermal
+          D=/data/local/tmp/hieudz
+          . $D/lib.sh
+          echo $$ > $D/guard.pid
+          while :; do
+            M=0
+            for z in /sys/class/thermal/thermal_zone*; do
+              case "$(cat $z/type 2>/dev/null)" in *cpu*|*gpu*|*soc*|*big*|*little*) ;; *) continue;; esac
+              t=$(cat $z/temp 2>/dev/null)
+              case "$t" in ''|*[!0-9]*) continue;; esac
+              [ $t -gt 1000 ] && t=$((t/1000))
+              [ $t -gt $M ] && M=$t
+            done
+            T=$(cat /sys/class/power_supply/battery/temp 2>/dev/null)
+            if [ "${T:-0}" -ge 460 ] || [ $M -ge 90 ]; then
+              rm -f $D/guard.pid
+              p_perf
+              exit 0
+            fi
+            sleep 5
+          done
+          HZ_EOF
+          cat > app/src/main/assets/poll.sh <<'HZ_EOF'
+          #!/system/bin/sh
+          # In ra: dong /proc/stat, tan so CPU cao nhat, va du lieu frame cua man hinh dang mo
+          D=/data/local/tmp/hieudz
+          head -n 1 /proc/stat
+          echo "F $(cat /sys/devices/system/cpu/cpu[0-9]*/cpufreq/scaling_cur_freq 2>/dev/null | sort -n | tail -n 1)"
+          [ "$1" = 1 ] && dumpsys window 2>/dev/null | grep -m 1 mCurrentFocus | sed -n 's/.* \([^ ]*\)}.*/\1/p' > $D/layer
+          L=$(cat $D/layer 2>/dev/null)
+          o=$(dumpsys SurfaceFlinger --latency "$L#0" 2>/dev/null)
+          [ "$(echo "$o" | wc -l)" -lt 3 ] && o=$(dumpsys SurfaceFlinger --latency "$L" 2>/dev/null)
+          echo "$o"
+          HZ_EOF
+      - uses: actions/setup-java@v4
+        with: { distribution: temurin, java-version: 17 }
+      - uses: gradle/actions/setup-gradle@v4
+        with: { gradle-version: 8.9 }
+      - run: gradle :app:assembleDebug --no-daemon
+      - name: Dang APK len Releases
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cp app/build/outputs/apk/debug/app-debug.apk HieuDz.apk
+          gh release create "v${{ github.run_number }}" HieuDz.apk --title "Hieu dz v${{ github.run_number }}" --notes "APK cai thang duoc tren may root"
